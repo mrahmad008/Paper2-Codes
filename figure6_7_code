@@ -4,6 +4,7 @@ import pandas as pd
 import matplotlib as mpl
 import matplotlib.pyplot as plt
 
+from matplotlib.lines import Line2D
 from pathlib import Path
 from scipy.spatial import cKDTree
 from scipy.special import digamma
@@ -11,7 +12,7 @@ from sklearn.feature_selection import mutual_info_regression
 
 
 # ============================================================
-# 1. SIMULATION PARAMETERS (unchanged)
+# 1. SIMULATION PARAMETERS
 # ============================================================
 
 np.random.seed(42)
@@ -20,6 +21,7 @@ p = 1.0
 beta = 0.3 + 0.4j
 
 num_samples = int(os.getenv("SIM_SAMPLES", "5000"))
+
 snr_db_range = np.arange(0, 31, 5)
 
 N = 256
@@ -35,7 +37,12 @@ M = 128
 SBF_iterations = 30
 delta = np.pi / 20
 
-rho_values = [0.0, 0.9]
+# Correlation coefficients
+rho_values = [0.0, 0.3, 0.5, 0.7, 0.9]
+
+# Preserve the original random-number generation sequence
+# for rho = 0 and rho = 0.9.
+rho_simulation_order = [0.0, 0.9, 0.3, 0.5, 0.7]
 
 # Path-loss exponent
 ETA = 3.0
@@ -69,7 +76,6 @@ def link_amp(distance):
     """
     Distance-dependent channel amplitude.
     """
-
     if distance <= 0:
         raise ValueError("Distance must be positive.")
 
@@ -81,7 +87,6 @@ def generate_channel_taps(L):
     Rayleigh fading taps with a normalized
     exponential PDP of 3 dB/tap.
     """
-
     r = 10 ** (-3.0 / 10.0)
 
     powers = r ** np.arange(L)
@@ -97,7 +102,6 @@ def dominant_tap_channel(L, distance):
     """
     Dominant-tap flat-fading approximation.
     """
-
     return (
         generate_channel_taps(L)[0]
         * link_amp(distance)
@@ -105,6 +109,9 @@ def dominant_tap_channel(L, distance):
 
 
 def dominant_tap_variance(L, distance):
+    """
+    Expected power of the dominant channel tap.
+    """
 
     r = 10 ** (-3.0 / 10.0)
 
@@ -173,19 +180,30 @@ def backscatter_waveform():
 
 def extract_triangle_channel(y):
     """
-    Extract the noncoherent triangle-channel
-    observation using J usable CP samples.
+    Extract the noncoherent triangle-channel observation
+    using J usable CP samples.
     """
 
-    indices = np.arange(L_max - 1, Ncp)
+    indices = np.arange(
+        L_max - 1,
+        Ncp
+    )
 
     # Backscattered component
-    z_b = y[indices] - y[indices + N]
+    z_b = (
+        y[indices]
+        - y[indices + N]
+    )
 
     # Downlink component
-    z_d = y[indices] + y[indices + N]
+    z_d = (
+        y[indices]
+        + y[indices + N]
+    )
 
-    return np.mean(np.abs(z_b * z_d))
+    return np.mean(
+        np.abs(z_b * z_d)
+    )
 
 
 # ============================================================
@@ -194,14 +212,14 @@ def extract_triangle_channel(y):
 
 def mi_knn(x, y):
     """
-    Estimate I(X;Y) using the original
-    kNN-based MI estimator.
+    Estimate I(X;Y) using the original kNN estimator.
     """
 
     x = np.asarray(x).reshape(-1, 1)
     y = np.asarray(y)
 
     if np.std(x) < 1e-12 or np.std(y) < 1e-12:
+
         return 0.0
 
     mi = mutual_info_regression(
@@ -210,7 +228,10 @@ def mi_knn(x, y):
         random_state=42
     )[0]
 
-    return max(0.0, mi / np.log(2))
+    return max(
+        0.0,
+        mi / np.log(2)
+    )
 
 
 # ============================================================
@@ -226,10 +247,14 @@ def cond_mi_ksg(X, Y, Z, k=5):
     def standardize(a):
 
         a = np.asarray(a, dtype=float)
+
         s = np.std(a)
 
         if s > 1e-12:
-            return (a - np.mean(a)) / s
+
+            return (
+                a - np.mean(a)
+            ) / s
 
         return np.zeros_like(a)
 
@@ -238,11 +263,14 @@ def cond_mi_ksg(X, Y, Z, k=5):
     z = standardize(Z)
 
     if len(x) <= k + 1:
+
         return 0.0
 
     # Joint and conditional observation spaces
     xyz = np.column_stack([x, y, z])
+
     xz = np.column_stack([x, z])
+
     yz = np.column_stack([y, z])
 
     z_only = z.reshape(-1, 1)
@@ -276,7 +304,9 @@ def cond_mi_ksg(X, Y, Z, k=5):
         )
 
     nxz = neighbor_count(xz)
+
     nyz = neighbor_count(yz)
+
     nz = neighbor_count(z_only)
 
     cmi = (
@@ -288,7 +318,10 @@ def cond_mi_ksg(X, Y, Z, k=5):
         )
     )
 
-    return max(0.0, cmi / np.log(2))
+    return max(
+        0.0,
+        cmi / np.log(2)
+    )
 
 
 # ============================================================
@@ -309,13 +342,14 @@ def sbf_algorithm(
     """
 
     pilot = ofdm_symbol()
+
     b = backscatter_waveform()
 
     direct = pilot * g1
 
     def composite(phi):
 
-        # No 1/sqrt(M) normalization is applied.
+        # No 1/sqrt(M) IRS normalization
         return (
             g12
             + np.sum(
@@ -348,6 +382,7 @@ def sbf_algorithm(
     )
 
     G_best = composite(phi_best)
+
     metric_best = metric(G_best)
 
     # Iterative phase perturbation
@@ -363,15 +398,17 @@ def sbf_algorithm(
         )
 
         G_new = composite(phi_new)
+
         metric_new = metric(G_new)
 
         # One logical feedback bit per iteration.
         # Ideal feedback delivery is assumed.
-
         if metric_new > metric_best:
 
             phi_best = phi_new
+
             G_best = G_new
+
             metric_best = metric_new
 
     return G_best, phi_best
@@ -459,24 +496,18 @@ def simulate_one_snr(snr_db, rho):
         )
 
         # ====================================================
-        # CORRECTED EAVESDROPPER CHANNEL MODEL
+        # CORRECTED EAVESDROPPER MODEL
         # CONSISTENT WITH EQ. (28)
         # ====================================================
         #
         # Under strong spatial correlation, Darth is assumed
         # to be located close to T1.
         #
-        # Therefore:
-        #
         # gd  is correlated with g1
         # g2d is correlated with g12
         # gId is correlated with g1I
         #
         # g1d is modeled as independent.
-        #
-        # The original random-number generation order is
-        # preserved so that the rho=0 results and legitimate
-        # MI remain unchanged.
         # ====================================================
 
         v_g1 = dominant_tap_variance(
@@ -492,9 +523,6 @@ def simulate_one_snr(snr_db, rho):
         # ----------------------------------------------------
         # SOURCE-TO-DARTH CHANNEL
         # ----------------------------------------------------
-        #
-        # Darth is close to T1, so gd is correlated with g1.
-        #
 
         gd = correlated_channel(
             g1,
@@ -503,12 +531,8 @@ def simulate_one_snr(snr_db, rho):
         )
 
         # ----------------------------------------------------
-        # T1-TO-DARTH CHANNEL
+        # T1-TO-DARTH CHANNEL (INDEPENDENT)
         # ----------------------------------------------------
-        #
-        # Correction:
-        # This channel is modeled as independent of g12.
-        #
 
         g1d = correlated_channel(
             g12,
@@ -519,11 +543,6 @@ def simulate_one_snr(snr_db, rho):
         # ----------------------------------------------------
         # T2-TO-DARTH CHANNEL
         # ----------------------------------------------------
-        #
-        # Correction:
-        # Since Darth is close to T1, the T2-to-Darth
-        # channel is correlated with the T2-to-T1 channel.
-        #
 
         g2d_ind = np.sqrt(v_g12) * (
             np.random.randn()
@@ -541,18 +560,12 @@ def simulate_one_snr(snr_db, rho):
         # IRS-TO-DARTH CHANNEL
         # ----------------------------------------------------
 
-        # Independent fading component
         gId_ind = link_amp(D_ID) * (
             np.random.randn(M)
             + 1j * np.random.randn(M)
         ) / np.sqrt(2)
 
-        # Correction:
-        # IRS-to-Darth is correlated with IRS-to-T1.
-        #
-        # Channel reciprocity permits using g1I as the
-        # IRS-to-T1 reference channel.
-
+        # IRS-to-Darth is correlated with IRS-to-T1
         gId = (
             rho * g1I
             * (
@@ -565,10 +578,10 @@ def simulate_one_snr(snr_db, rho):
         )
 
         # ----------------------------------------------------
-        # IRS-ASSISTED EAVESDROPPER COMPOSITE CHANNELS
+        # IRS-ASSISTED COMPOSITE EAVESDROPPER CHANNELS
         # ----------------------------------------------------
 
-        # Same IRS phase configuration selected by SBF
+        # Same IRS phase configuration obtained using SBF
         phase = np.exp(1j * phi)
 
         # Composite T1-to-Darth channel
@@ -591,22 +604,16 @@ def simulate_one_snr(snr_db, rho):
         # OPTIONAL LIMITING-CASE VERIFICATION OF EQ. (28)
         # ----------------------------------------------------
         #
-        # For rho=1 and equal IRS distances:
-        #
-        # gd = g1
-        # G2d = G21
-        #
-        # Therefore:
-        #
-        # G1d*g1*G2d*g2 = G1d*g1*G21*g2
-        #
-        # This verification applies before estimation noise.
-        # It does not modify the standard simulation.
-        #
+        # Applies before channel-estimation noise.
+        # Does not affect the standard correlation sweep.
+        # ----------------------------------------------------
 
         if rho == 1.0 and D_ID == D_1I:
 
-            assert np.allclose(gd, g1)
+            assert np.allclose(
+                gd,
+                g1
+            )
 
             assert np.allclose(
                 G2d_sbf,
@@ -619,10 +626,11 @@ def simulate_one_snr(snr_db, rho):
             )
 
         # ====================================================
-        # OFDM SIGNAL AND RECEIVER NOISE (UNCHANGED)
+        # OFDM SIGNAL AND RECEIVER NOISE
         # ====================================================
 
         s = ofdm_symbol()
+
         b = backscatter_waveform()
 
         # Receiver noise at T1
@@ -651,7 +659,6 @@ def simulate_one_snr(snr_db, rho):
         egd = cnoise()
         eg1 = cnoise()
         eg2 = cnoise()
-
         eG1d = cnoise()
         eG2d = cnoise()
 
@@ -677,14 +684,18 @@ def simulate_one_snr(snr_db, rho):
 
             # CP-based triangle-channel estimates
             u1 = extract_triangle_channel(y1)
+
             u2 = extract_triangle_channel(y2)
 
             # Imperfect eavesdropper channel estimates
             gd_hat = gd + egd
+
             g1_hat = g1 + eg1
+
             g2_hat = g2 + eg2
 
             G1d_hat = G1d + eG1d
+
             G2d_hat = G2d + eG2d
 
             # -----------------------------------------------
@@ -733,14 +744,12 @@ def simulate_one_snr(snr_db, rho):
         # Store No-IRS observations
         U1_noirs.append(n[0])
         U2_noirs.append(n[1])
-
         Ud1_noirs.append(n[2])
         Ud2_noirs.append(n[3])
 
         # Store IRS-SBF observations
         U1_sbf.append(s_out[0])
         U2_sbf.append(s_out[1])
-
         Ud1_sbf.append(s_out[2])
         Ud2_sbf.append(s_out[3])
 
@@ -762,8 +771,7 @@ def simulate_one_snr(snr_db, rho):
     # 9. CONDITIONAL MUTUAL INFORMATION
     # ========================================================
 
-    # Eavesdropper observation model 1 (Figure 6)
-
+    # Eavesdropping Model 1
     noirs_m1 = cond_mi_ksg(
         U1_noirs,
         U2_noirs,
@@ -776,8 +784,7 @@ def simulate_one_snr(snr_db, rho):
         Ud1_sbf
     )
 
-    # Eavesdropper observation model 2 (Figure 7)
-
+    # Eavesdropping Model 2
     noirs_m2 = cond_mi_ksg(
         U1_noirs,
         U2_noirs,
@@ -791,16 +798,16 @@ def simulate_one_snr(snr_db, rho):
     )
 
     # ========================================================
-    # 10. WORST-CASE CONDITIONAL MI PROXY
+    # 10. WORST-CASE CONDITIONAL MI ESTIMATE
     # ========================================================
     #
-    # Minimum conditional MI over the two separate
-    # eavesdropper observation models.
+    # Minimum conditional MI across the two separate
+    # eavesdropping models.
     #
-    # This is an estimated SKR metric, not the operational
-    # key rate obtained after reconciliation and privacy
-    # amplification.
-    #
+    # This represents an estimated SKR metric, not the
+    # operational key rate obtained after reconciliation
+    # and privacy amplification.
+    # ========================================================
 
     skr_noirs = min(
         noirs_m1,
@@ -840,7 +847,17 @@ results = {
 
 rows = []
 
-for rho in rho_values:
+print("=" * 75)
+print("FIGURES 6 AND 7: ESTIMATED SKR VERSUS SNR")
+print("=" * 75)
+
+print(f"Channel realizations: {num_samples}")
+print(f"IRS elements: {M}")
+print(f"SBF iterations: {SBF_iterations}")
+print(f"Correlation coefficients: {rho_values}")
+print("=" * 75)
+
+for rho in rho_simulation_order:
 
     print(
         f"\n--- rho_corr = {rho} ---",
@@ -860,10 +877,12 @@ for rho in rho_values:
 
         # Figure 6
         results[rho]["noirs_m1"].append(n1)
+
         results[rho]["sbf_m1"].append(s1)
 
         # Figure 7
         results[rho]["noirs_m2"].append(n2)
+
         results[rho]["sbf_m2"].append(s2)
 
         rows.append({
@@ -893,11 +912,13 @@ for rho in rho_values:
 # 12. SAVE NUMERICAL RESULTS
 # ============================================================
 
-df = pd.DataFrame(rows)
-
-csv_path = (
-    OUTPUT_DIR / "figures_6_7_results.csv"
+df = (
+    pd.DataFrame(rows)
+    .sort_values(["rho", "SNR_dB"])
+    .reset_index(drop=True)
 )
+
+csv_path = OUTPUT_DIR / "figures_6_7_results.csv"
 
 df.to_csv(
     csv_path,
@@ -905,11 +926,10 @@ df.to_csv(
 )
 
 print("\nNumerical results:")
+
 print(df.round(4))
 
-print(
-    f"\nSaved CSV: {csv_path.resolve()}"
-)
+print(f"\nSaved CSV: {csv_path.resolve()}")
 
 
 # ============================================================
@@ -917,12 +937,10 @@ print(
 # ============================================================
 
 mpl.rcParams.update({
-
     "font.weight": "bold",
     "axes.labelweight": "bold",
     "axes.titleweight": "bold",
-
-    "axes.labelsize": 7.9,
+    "axes.labelsize": 7.5,
     "xtick.labelsize": 8,
     "ytick.labelsize": 8,
     "legend.fontsize": 6.2,
@@ -950,58 +968,68 @@ def plot_model(model, filename):
         dpi=300
     )
 
-    # Original colors, markers and line styles
-    curves = [
-        (0.0, "noirs", "#e3342f", "o", "-"),
-        (0.0, "sbf", "#2f9e44", "s", "-"),
-        (0.9, "noirs", "#e3342f", "o", (0, (3, 2))),
-        (0.9, "sbf", "#2f9e44", "s", (0, (3, 2)))
-    ]
+    # --------------------------------------------------------
+    # LINE STYLES FOR CORRELATION COEFFICIENTS
+    # --------------------------------------------------------
 
-    for (
-        rho,
-        scheme,
-        color,
-        marker,
-        linestyle
-    ) in curves:
+    rho_styles = {
+        0.0: "-",                       # Solid
+        0.3: (0, (1, 1.5)),             # Dotted
+        0.5: (0, (4, 1.5, 1, 1.5)),     # Dash-dot
+        0.7: (0, (7, 3)),               # Long dashed
+        0.9: (0, (3, 2))                # Short dashed
+    }
 
-        if scheme == "noirs":
-            label = "Without IRS"
-        else:
-            label = "With IRS (SBF algorithm)"
-
-        label += (
-            rf", $\rho_{{\mathrm{{corr}}}}={rho:g}$"
+    # Original colors and markers
+    scheme_styles = {
+        "noirs": (
+            "#e3342f",
+            "o",
+            "Without IRS"
+        ),
+        "sbf": (
+            "#2f9e44",
+            "s",
+            "With IRS (SBF)"
         )
+    }
 
-        ax.plot(
-            snr_db_range,
-            results[rho][f"{scheme}_{model}"],
-            color=color,
-            marker=marker,
-            linestyle=linestyle,
-            linewidth=1.8,
-            markersize=5,
-            label=label
-        )
+    # --------------------------------------------------------
+    # PLOT ALL TEN CURVES
+    # --------------------------------------------------------
 
-    # Axis labels
+    for rho in rho_values:
+
+        for scheme, (color, marker, label) in scheme_styles.items():
+
+            ax.plot(
+                snr_db_range,
+                results[rho][f"{scheme}_{model}"],
+                color=color,
+                marker=marker,
+                linestyle=rho_styles[rho],
+                linewidth=1.8,
+                markersize=5,
+                label=label + rf", $\rho_{{\mathrm{{corr}}}}={rho:g}$"
+            )
+
+    # --------------------------------------------------------
+    # AXIS LABELS
+    # --------------------------------------------------------
 
     ax.set_xlabel(
         "SNR (dB)",
         fontweight="bold"
     )
 
-    # Original axis label retained.
-    # The numerical quantities are CMI-based SKR proxies.
-
     ax.set_ylabel(
         "Secret Key Rate (bits/channel use)",
         fontweight="bold"
     )
 
-    # Grid formatting
+    # --------------------------------------------------------
+    # GRID FORMATTING
+    # --------------------------------------------------------
 
     ax.grid(
         True,
@@ -1013,38 +1041,102 @@ def plot_model(model, filename):
     ax.set_axisbelow(True)
 
     for spine in ax.spines.values():
+
         spine.set_color("0.3")
 
     # Bold tick labels
-
     for tick in (
         ax.get_xticklabels()
         + ax.get_yticklabels()
     ):
+
         tick.set_fontweight("bold")
 
-    # Legend formatting
+    # ========================================================
+    # CORRECTED LEGEND
+    # ========================================================
+    #
+    # First column:
+    #   Red circles   = Without IRS
+    #   Green squares = With IRS (SBF)
+    #
+    # Second column:
+    #   Five correlation coefficients and their line styles.
+    #
+    # The legend is placed inside the lower-right corner
+    # to ensure visibility in Colab and the saved PDF.
+    # ========================================================
+
+    scheme_handles = [
+        Line2D(
+            [],
+            [],
+            color=color,
+            marker=marker,
+            linestyle="-",
+            linewidth=1.8,
+            markersize=5,
+            label=label
+        )
+        for color, marker, label in scheme_styles.values()
+    ]
+
+    rho_handles = [
+        Line2D(
+            [],
+            [],
+            color="black",
+            linestyle=rho_styles[rho],
+            linewidth=1.8,
+            label=rf"$\rho_{{\mathrm{{corr}}}}={rho:g}$"
+        )
+        for rho in rho_values
+    ]
+
+    # Empty handles align the two legend columns.
+    empty_handles = [
+        Line2D(
+            [],
+            [],
+            linestyle="None",
+            label=" "
+        )
+        for _ in range(
+            len(rho_handles) - len(scheme_handles)
+        )
+    ]
 
     legend = ax.legend(
+        handles=
+            scheme_handles
+            + rho_handles,
+        ncol=2,
         loc="lower right",
-        fontsize=6.0,
+        fontsize=6.7,
         frameon=True,
         fancybox=False,
         edgecolor="black",
         framealpha=1.0,
-        handlelength=4.0,
+        handlelength=3.4,
+        labelspacing=0.3,
         handletextpad=0.4,
-        borderpad=0.4
+        borderpad=0.4,
+        columnspacing=0.8
     )
 
+    # Bold legend border
     legend.get_frame().set_linewidth(1.2)
 
+    # Bold legend labels
     for text in legend.get_texts():
+
         text.set_fontweight("bold")
 
     fig.tight_layout(pad=0.4)
 
-    # Save vector PDF
+    # --------------------------------------------------------
+    # SAVE VECTOR PDF
+    # --------------------------------------------------------
 
     path = OUTPUT_DIR / filename
 
@@ -1064,8 +1156,7 @@ def plot_model(model, filename):
 # 15. GENERATE FIGURE 6
 # ============================================================
 #
-# Eavesdropper observation model 1
-#
+# Eavesdropper observation Model 1
 # Ud1 = |gd_hat * G2d_hat * g2_hat|
 # ============================================================
 
@@ -1079,8 +1170,7 @@ plot_model(
 # 16. GENERATE FIGURE 7
 # ============================================================
 #
-# Eavesdropper observation model 2
-#
+# Eavesdropper observation Model 2
 # Ud2 = |G1d_hat * g1_hat * G2d_hat * g2_hat|
 # ============================================================
 
